@@ -1,0 +1,167 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Amazon QuickSight resources for COVID Road Accident Dashboard.
+  Note: QuickSight account must be set up manually first via console.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: covid-road-accident
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  AthenaWorkgroupName:
+    Type: String
+    Description: Athena workgroup name for QuickSight data source
+    Default: covid-road-accident-workgroup-dev
+  DataBucketName:
+    Type: String
+    Description: S3 data lake bucket name
+  AthenaResultsBucketName:
+    Type: String
+    Description: S3 bucket for Athena query results
+  QuickSightUsername:
+    Type: String
+    Description: QuickSight username (author) to grant permissions
+    Default: Admin/your-email
+
+Resources:
+  # QuickSight Data Source (Athena)
+  QuickSightAthenaDataSource:
+    Type: AWS::QuickSight::DataSource
+    Properties:
+      AwsAccountId: !Ref AWS::AccountId
+      DataSourceId: !Sub '${ProjectName}-athena-source'
+      Name: !Sub '${ProjectName}-athena-${Environment}'
+      Type: ATHENA
+      DataSourceParameters:
+        AthenaParameters:
+          WorkGroup: !Ref AthenaWorkgroupName
+      SslProperties:
+        DisableSsl: false
+      Permissions:
+        - Principal: !Sub 'arn:aws:quicksight:${AWS::Region}:${AWS::AccountId}:user/default/${QuickSightUsername}'
+          Actions:
+            - quicksight:DescribeDataSource
+            - quicksight:DescribeDataSourcePermissions
+            - quicksight:PassDataSource
+            - quicksight:UpdateDataSource
+            - quicksight:DeleteDataSource
+            - quicksight:UpdateDataSourcePermissions
+
+  # QuickSight Dataset (references the Athena data source)
+  QuickSightDataset:
+    Type: AWS::QuickSight::DataSet
+    DependsOn: QuickSightAthenaDataSource
+    Properties:
+      AwsAccountId: !Ref AWS::AccountId
+      DataSetId: !Sub '${ProjectName}-joined-data'
+      Name: !Sub 'COVID Accident Joined Data (${Environment})'
+      ImportMode: SPICE
+      PhysicalTableMap:
+        JoinedDataTable:
+          RelationalTable:
+            DataSourceArn: !GetAtt QuickSightAthenaDataSource.Arn
+            Catalog: AwsDataCatalog
+            Schema: !Sub '${ProjectName}_db'
+            Name: joined_data
+            InputColumns:
+              - Name: accident_date
+                Type: DATETIME
+              - Name: state
+                Type: STRING
+              - Name: accident_count
+                Type: INTEGER
+              - Name: avg_severity
+                Type: DECIMAL
+              - Name: severe_accident_count
+                Type: INTEGER
+              - Name: avg_temperature
+                Type: DECIMAL
+              - Name: avg_visibility
+                Type: DECIMAL
+              - Name: cities_affected
+                Type: INTEGER
+              - Name: confirmed_cases
+                Type: INTEGER
+              - Name: deaths
+                Type: INTEGER
+              - Name: new_cases
+                Type: INTEGER
+              - Name: new_deaths
+                Type: INTEGER
+              - Name: new_cases_7day_avg
+                Type: DECIMAL
+              - Name: new_deaths_7day_avg
+                Type: DECIMAL
+              - Name: active_cases
+                Type: INTEGER
+              - Name: incident_rate
+                Type: DECIMAL
+              - Name: year
+                Type: INTEGER
+              - Name: month
+                Type: INTEGER
+              - Name: week
+                Type: INTEGER
+              - Name: day_of_week
+                Type: INTEGER
+              - Name: covid_severity_tier
+                Type: STRING
+              - Name: covid_period
+                Type: STRING
+              - Name: accidents_7day_avg
+                Type: DECIMAL
+              - Name: accidents_30day_avg
+                Type: DECIMAL
+      LogicalTableMap:
+        JoinedDataLogical:
+          Alias: joined_data
+          Source:
+            PhysicalTableId: JoinedDataTable
+          DataTransforms:
+            - TagColumnOperation:
+                ColumnName: state
+                Tags:
+                  - ColumnGeographicRole: STATE
+      Permissions:
+        - Principal: !Sub 'arn:aws:quicksight:${AWS::Region}:${AWS::AccountId}:user/default/${QuickSightUsername}'
+          Actions:
+            - quicksight:DescribeDataSet
+            - quicksight:DescribeDataSetPermissions
+            - quicksight:PassDataSet
+            - quicksight:DescribeIngestion
+            - quicksight:ListIngestions
+            - quicksight:UpdateDataSet
+            - quicksight:DeleteDataSet
+            - quicksight:CreateIngestion
+            - quicksight:CancelIngestion
+            - quicksight:UpdateDataSetPermissions
+
+  # SPICE Refresh Schedule
+  QuickSightRefreshSchedule:
+    Type: AWS::QuickSight::RefreshSchedule
+    DependsOn: QuickSightDataset
+    Properties:
+      AwsAccountId: !Ref AWS::AccountId
+      DataSetId: !Sub '${ProjectName}-joined-data'
+      Schedule:
+        ScheduleId: !Sub '${ProjectName}-daily-refresh'
+        ScheduleFrequency:
+          Interval: DAILY
+          TimeOfTheDay: '06:00'
+          TimeZone: America/New_York
+        RefreshType: FULL_REFRESH
+        StartAfterDateTime: '2024-01-01T06:00:00Z'
+
+Outputs:
+  DataSourceArn:
+    Description: QuickSight Athena data source ARN
+    Value: !GetAtt QuickSightAthenaDataSource.Arn
+  DataSetArn:
+    Description: QuickSight dataset ARN
+    Value: !GetAtt QuickSightDataset.Arn
+  DataSetId:
+    Description: QuickSight dataset ID
+    Value: !Sub '${ProjectName}-joined-data'

@@ -1,0 +1,152 @@
+{
+  "name": "process-accidents-visual-etl",
+  "description": "Glue Visual ETL job to clean and transform US Accidents data. Recreate this pipeline in AWS Glue Studio using the node configuration below.",
+  "nodes": [
+    {
+      "id": "source_s3_accidents",
+      "type": "S3Source",
+      "config": {
+        "s3_path": "s3://YOUR_BUCKET/raw/accidents/",
+        "format": "csv",
+        "options": {
+          "withHeader": true,
+          "separator": ","
+        }
+      },
+      "output": "raw_accidents_df"
+    },
+    {
+      "id": "select_columns",
+      "type": "SelectFields",
+      "config": {
+        "fields": [
+          "ID",
+          "Severity",
+          "Start_Time",
+          "End_Time",
+          "Start_Lat",
+          "Start_Lng",
+          "City",
+          "County",
+          "State",
+          "Temperature(F)",
+          "Humidity(%)",
+          "Visibility(mi)",
+          "Wind_Speed(mph)",
+          "Weather_Condition",
+          "Sunrise_Sunset"
+        ]
+      },
+      "input": "raw_accidents_df",
+      "output": "selected_df"
+    },
+    {
+      "id": "rename_columns",
+      "type": "RenameField",
+      "config": {
+        "mappings": [
+          { "from": "Temperature(F)", "to": "temperature_f" },
+          { "from": "Humidity(%)", "to": "humidity_pct" },
+          { "from": "Visibility(mi)", "to": "visibility_mi" },
+          { "from": "Wind_Speed(mph)", "to": "wind_speed_mph" },
+          { "from": "Start_Lat", "to": "start_lat" },
+          { "from": "Start_Lng", "to": "start_lng" },
+          { "from": "Weather_Condition", "to": "weather_condition" },
+          { "from": "Sunrise_Sunset", "to": "sunrise_sunset" },
+          { "from": "Severity", "to": "severity" },
+          { "from": "State", "to": "state" },
+          { "from": "City", "to": "city" },
+          { "from": "County", "to": "county" }
+        ]
+      },
+      "input": "selected_df",
+      "output": "renamed_df"
+    },
+    {
+      "id": "derive_date_fields",
+      "type": "DerivedColumn",
+      "config": {
+        "columns": [
+          {
+            "name": "accident_date",
+            "expression": "to_date(Start_Time)"
+          },
+          {
+            "name": "accident_year",
+            "expression": "year(to_timestamp(Start_Time))"
+          },
+          {
+            "name": "accident_month",
+            "expression": "month(to_timestamp(Start_Time))"
+          },
+          {
+            "name": "accident_hour",
+            "expression": "hour(to_timestamp(Start_Time))"
+          },
+          {
+            "name": "accident_day_of_week",
+            "expression": "dayofweek(to_timestamp(Start_Time))"
+          },
+          {
+            "name": "accident_week",
+            "expression": "weekofyear(to_timestamp(Start_Time))"
+          }
+        ]
+      },
+      "input": "renamed_df",
+      "output": "dated_df"
+    },
+    {
+      "id": "derive_covid_period",
+      "type": "DerivedColumn",
+      "config": {
+        "columns": [
+          {
+            "name": "covid_period",
+            "expression": "CASE WHEN accident_date < '2020-03-01' THEN 'pre_covid' WHEN accident_date < '2020-06-01' THEN 'lockdown' WHEN accident_date < '2020-12-01' THEN 'partial_reopening' WHEN accident_date < '2021-06-01' THEN 'vaccination_rollout' WHEN accident_date < '2022-01-01' THEN 'delta_wave' WHEN accident_date < '2022-06-01' THEN 'omicron_wave' ELSE 'endemic_phase' END"
+          }
+        ]
+      },
+      "input": "dated_df",
+      "output": "enriched_df"
+    },
+    {
+      "id": "filter_nulls",
+      "type": "Filter",
+      "config": {
+        "condition": "accident_date IS NOT NULL AND state IS NOT NULL"
+      },
+      "input": "enriched_df",
+      "output": "filtered_df"
+    },
+    {
+      "id": "drop_original_timestamp",
+      "type": "DropFields",
+      "config": {
+        "fields": ["Start_Time", "End_Time"]
+      },
+      "input": "filtered_df",
+      "output": "final_df"
+    },
+    {
+      "id": "target_s3_processed",
+      "type": "S3Target",
+      "config": {
+        "s3_path": "s3://YOUR_BUCKET/processed/accidents/",
+        "format": "parquet",
+        "compression": "snappy",
+        "partition_keys": ["accident_year", "state"]
+      },
+      "input": "final_df"
+    }
+  ],
+  "dag_edges": [
+    { "source": "source_s3_accidents", "target": "select_columns" },
+    { "source": "select_columns", "target": "rename_columns" },
+    { "source": "rename_columns", "target": "derive_date_fields" },
+    { "source": "derive_date_fields", "target": "derive_covid_period" },
+    { "source": "derive_covid_period", "target": "filter_nulls" },
+    { "source": "filter_nulls", "target": "drop_original_timestamp" },
+    { "source": "drop_original_timestamp", "target": "target_s3_processed" }
+  ]
+}

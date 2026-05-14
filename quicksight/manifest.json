@@ -1,0 +1,12 @@
+{
+  "fileLocations": [
+    {
+      "URIPrefixes": [
+        "s3://covid-road-accident-data-653624236149-dev/curated/joined/"
+      ]
+    }
+  ],
+  "globalUploadSettings": {
+    "format": "PARQUET"
+  }
+}

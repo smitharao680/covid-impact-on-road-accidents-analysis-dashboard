@@ -1,0 +1,203 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AWS Glue resources for COVID Road Accident ETL pipeline.
+  Hybrid approach: Visual ETL for cleaning + Python Shell for join/enrichment.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: covid-road-accident
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  DataBucketName:
+    Type: String
+    Description: Name of the data lake S3 bucket
+  GlueScriptsBucketName:
+    Type: String
+    Description: Name of the Glue scripts S3 bucket
+
+Resources:
+  # ============================================================
+  # GLUE DATABASE
+  # ============================================================
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub '${ProjectName}_db'
+        Description: Database for COVID road accident analysis
+
+  # ============================================================
+  # IAM ROLES
+  # ============================================================
+
+  # Role for Visual ETL jobs (Spark-based)
+  GlueVisualETLRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-visual-etl-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: S3DataAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::${DataBucketName}'
+                  - !Sub 'arn:aws:s3:::${DataBucketName}/*'
+
+  # Role for Python Shell job
+  GluePythonShellRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-python-shell-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: S3FullDataAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::${DataBucketName}'
+                  - !Sub 'arn:aws:s3:::${DataBucketName}/*'
+                  - !Sub 'arn:aws:s3:::${GlueScriptsBucketName}'
+                  - !Sub 'arn:aws:s3:::${GlueScriptsBucketName}/*'
+        - PolicyName: GlueCatalogAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - glue:GetDatabase
+                  - glue:GetTable
+                  - glue:CreateTable
+                  - glue:UpdateTable
+                  - glue:GetPartitions
+                  - glue:BatchCreatePartition
+                Resource: '*'
+
+  # ============================================================
+  # VISUAL ETL JOBS (created via Glue Studio UI)
+  # These are placeholder definitions - actual Visual ETL jobs
+  # are created in the Glue Studio console using the blueprints
+  # in etl/visual_etl/*.json
+  # ============================================================
+
+  # Note: Visual ETL jobs are best created through the Glue Studio
+  # console UI. The JSON blueprints in this repo document the
+  # node configuration for reproducibility.
+  # See docs/visual_etl_guide.md for step-by-step instructions.
+
+  # ============================================================
+  # PYTHON SHELL JOB (Join & Enrich)
+  # ============================================================
+  JoinAndEnrichJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${ProjectName}-join-enrich'
+      Description: >
+        Python Shell job that joins processed accident and COVID data,
+        calculates rolling averages, and writes curated dataset.
+      Role: !GetAtt GluePythonShellRole.Arn
+      Command:
+        Name: pythonshell
+        ScriptLocation: !Sub 's3://${GlueScriptsBucketName}/scripts/join_and_enrich.py'
+        PythonVersion: '3.9'
+      DefaultArguments:
+        '--S3_ACCIDENTS_PATH': !Sub 's3://${DataBucketName}/processed/accidents/'
+        '--S3_COVID_PATH': !Sub 's3://${DataBucketName}/processed/covid/'
+        '--S3_OUTPUT_PATH': !Sub 's3://${DataBucketName}/curated/joined/'
+        '--GLUE_DATABASE': !Sub '${ProjectName}_db'
+        '--additional-python-modules': 'awswrangler==3.4.0'
+        '--enable-metrics': 'true'
+      MaxCapacity: 1
+      MaxRetries: 1
+      Timeout: 60
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+        JobType: python-shell
+
+  # ============================================================
+  # GLUE CRAWLER (catalogs curated output)
+  # ============================================================
+  CuratedDataCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub '${ProjectName}-curated-crawler'
+      Role: !GetAtt GluePythonShellRole.Arn
+      DatabaseName: !Ref GlueDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub 's3://${DataBucketName}/curated/joined/'
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  # ============================================================
+  # GLUE WORKFLOW (orchestrates the full pipeline)
+  # ============================================================
+  ETLWorkflow:
+    Type: AWS::Glue::Workflow
+    Properties:
+      Name: !Sub '${ProjectName}-etl-workflow'
+      Description: >
+        Orchestrates: Visual ETL (accidents) + Visual ETL (covid)
+        → Python Shell (join & enrich) → Crawler
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+Outputs:
+  GlueDatabaseName:
+    Description: Glue database name
+    Value: !Ref GlueDatabase
+  VisualETLRoleArn:
+    Description: IAM role ARN for Visual ETL jobs
+    Value: !GetAtt GlueVisualETLRole.Arn
+  PythonShellRoleArn:
+    Description: IAM role ARN for Python Shell job
+    Value: !GetAtt GluePythonShellRole.Arn
+  JoinEnrichJobName:
+    Description: Python Shell join & enrich job name
+    Value: !Ref JoinAndEnrichJob
+  CrawlerName:
+    Description: Curated data crawler name
+    Value: !Ref CuratedDataCrawler
+  WorkflowName:
+    Description: ETL workflow name
+    Value: !Ref ETLWorkflow

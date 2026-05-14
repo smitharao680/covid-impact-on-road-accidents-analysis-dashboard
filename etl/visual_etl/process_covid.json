@@ -1,0 +1,120 @@
+{
+  "name": "process-covid-visual-etl",
+  "description": "Glue Visual ETL job to clean and transform Johns Hopkins COVID-19 data. Recreate this pipeline in AWS Glue Studio using the node configuration below.",
+  "nodes": [
+    {
+      "id": "source_s3_covid",
+      "type": "S3Source",
+      "config": {
+        "s3_path": "s3://YOUR_BUCKET/raw/covid/",
+        "format": "csv",
+        "options": {
+          "withHeader": true,
+          "separator": ","
+        }
+      },
+      "output": "raw_covid_df"
+    },
+    {
+      "id": "filter_us_only",
+      "type": "Filter",
+      "config": {
+        "condition": "Country_Region = 'US'"
+      },
+      "input": "raw_covid_df",
+      "output": "us_only_df"
+    },
+    {
+      "id": "filter_valid_states",
+      "type": "Filter",
+      "config": {
+        "condition": "Province_State IN ('Alabama','Alaska','Arizona','Arkansas','California','Colorado','Connecticut','Delaware','Florida','Georgia','Hawaii','Idaho','Illinois','Indiana','Iowa','Kansas','Kentucky','Louisiana','Maine','Maryland','Massachusetts','Michigan','Minnesota','Mississippi','Missouri','Montana','Nebraska','Nevada','New Hampshire','New Jersey','New Mexico','New York','North Carolina','North Dakota','Ohio','Oklahoma','Oregon','Pennsylvania','Rhode Island','South Carolina','South Dakota','Tennessee','Texas','Utah','Vermont','Virginia','Washington','West Virginia','Wisconsin','Wyoming','District of Columbia')"
+      },
+      "input": "us_only_df",
+      "output": "states_only_df"
+    },
+    {
+      "id": "select_and_rename",
+      "type": "ApplyMapping",
+      "config": {
+        "mappings": [
+          { "from": "Province_State", "to": "state", "type": "string" },
+          { "from": "Last_Update", "to": "report_date", "type": "date" },
+          { "from": "Confirmed", "to": "confirmed_cases", "type": "long" },
+          { "from": "Deaths", "to": "deaths", "type": "long" },
+          { "from": "Recovered", "to": "recovered", "type": "long" },
+          { "from": "Active", "to": "active_cases", "type": "long" },
+          { "from": "Incident_Rate", "to": "incident_rate", "type": "double" },
+          { "from": "Case_Fatality_Ratio", "to": "case_fatality_ratio", "type": "double" }
+        ]
+      },
+      "input": "states_only_df",
+      "output": "mapped_df"
+    },
+    {
+      "id": "derive_state_abbrev",
+      "type": "DerivedColumn",
+      "config": {
+        "columns": [
+          {
+            "name": "state_abbrev",
+            "expression": "CASE state WHEN 'Alabama' THEN 'AL' WHEN 'Alaska' THEN 'AK' WHEN 'Arizona' THEN 'AZ' WHEN 'Arkansas' THEN 'AR' WHEN 'California' THEN 'CA' WHEN 'Colorado' THEN 'CO' WHEN 'Connecticut' THEN 'CT' WHEN 'Delaware' THEN 'DE' WHEN 'Florida' THEN 'FL' WHEN 'Georgia' THEN 'GA' WHEN 'Hawaii' THEN 'HI' WHEN 'Idaho' THEN 'ID' WHEN 'Illinois' THEN 'IL' WHEN 'Indiana' THEN 'IN' WHEN 'Iowa' THEN 'IA' WHEN 'Kansas' THEN 'KS' WHEN 'Kentucky' THEN 'KY' WHEN 'Louisiana' THEN 'LA' WHEN 'Maine' THEN 'ME' WHEN 'Maryland' THEN 'MD' WHEN 'Massachusetts' THEN 'MA' WHEN 'Michigan' THEN 'MI' WHEN 'Minnesota' THEN 'MN' WHEN 'Mississippi' THEN 'MS' WHEN 'Missouri' THEN 'MO' WHEN 'Montana' THEN 'MT' WHEN 'Nebraska' THEN 'NE' WHEN 'Nevada' THEN 'NV' WHEN 'New Hampshire' THEN 'NH' WHEN 'New Jersey' THEN 'NJ' WHEN 'New Mexico' THEN 'NM' WHEN 'New York' THEN 'NY' WHEN 'North Carolina' THEN 'NC' WHEN 'North Dakota' THEN 'ND' WHEN 'Ohio' THEN 'OH' WHEN 'Oklahoma' THEN 'OK' WHEN 'Oregon' THEN 'OR' WHEN 'Pennsylvania' THEN 'PA' WHEN 'Rhode Island' THEN 'RI' WHEN 'South Carolina' THEN 'SC' WHEN 'South Dakota' THEN 'SD' WHEN 'Tennessee' THEN 'TN' WHEN 'Texas' THEN 'TX' WHEN 'Utah' THEN 'UT' WHEN 'Vermont' THEN 'VT' WHEN 'Virginia' THEN 'VA' WHEN 'Washington' THEN 'WA' WHEN 'West Virginia' THEN 'WV' WHEN 'Wisconsin' THEN 'WI' WHEN 'Wyoming' THEN 'WY' WHEN 'District of Columbia' THEN 'DC' END"
+          }
+        ]
+      },
+      "input": "mapped_df",
+      "output": "abbrev_df"
+    },
+    {
+      "id": "derive_date_fields",
+      "type": "DerivedColumn",
+      "config": {
+        "columns": [
+          {
+            "name": "report_year",
+            "expression": "year(report_date)"
+          },
+          {
+            "name": "report_month",
+            "expression": "month(report_date)"
+          },
+          {
+            "name": "report_week",
+            "expression": "weekofyear(report_date)"
+          }
+        ]
+      },
+      "input": "abbrev_df",
+      "output": "dated_df"
+    },
+    {
+      "id": "filter_null_dates",
+      "type": "Filter",
+      "config": {
+        "condition": "report_date IS NOT NULL"
+      },
+      "input": "dated_df",
+      "output": "final_df"
+    },
+    {
+      "id": "target_s3_processed",
+      "type": "S3Target",
+      "config": {
+        "s3_path": "s3://YOUR_BUCKET/processed/covid/",
+        "format": "parquet",
+        "compression": "snappy",
+        "partition_keys": ["report_year", "state_abbrev"]
+      },
+      "input": "final_df"
+    }
+  ],
+  "dag_edges": [
+    { "source": "source_s3_covid", "target": "filter_us_only" },
+    { "source": "filter_us_only", "target": "filter_valid_states" },
+    { "source": "filter_valid_states", "target": "select_and_rename" },
+    { "source": "select_and_rename", "target": "derive_state_abbrev" },
+    { "source": "derive_state_abbrev", "target": "derive_date_fields" },
+    { "source": "derive_date_fields", "target": "filter_null_dates" },
+    { "source": "filter_null_dates", "target": "target_s3_processed" }
+  ]
+}

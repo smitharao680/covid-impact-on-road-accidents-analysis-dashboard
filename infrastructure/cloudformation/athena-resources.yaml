@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Amazon Athena resources for COVID Road Accident analysis
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: covid-road-accident
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  AthenaResultsBucketName:
+    Type: String
+    Description: S3 bucket for Athena query results
+
+Resources:
+  # Athena Workgroup
+  AnalyticsWorkgroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub '${ProjectName}-workgroup-${Environment}'
+      Description: Workgroup for COVID road accident analysis queries
+      State: ENABLED
+      WorkGroupConfiguration:
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${AthenaResultsBucketName}/results/'
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 10737418240  # 10 GB limit
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  # Named Query: Accident trends by COVID period
+  AccidentTrendsQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: accident-trends-by-covid-period
+      Description: Compare accident counts across COVID periods
+      Database: !Sub '${ProjectName}_db'
+      WorkGroup: !Ref AnalyticsWorkgroup
+      QueryString: |
+        SELECT
+          covid_period,
+          state,
+          COUNT(*) as total_accidents,
+          AVG(avg_severity) as mean_severity,
+          SUM(severe_accident_count) as severe_accidents
+        FROM joined_data
+        GROUP BY covid_period, state
+        ORDER BY state, covid_period
+
+  # Named Query: Monthly comparison
+  MonthlyComparisonQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: monthly-accident-covid-comparison
+      Description: Monthly accident and COVID metrics side by side
+      Database: !Sub '${ProjectName}_db'
+      WorkGroup: !Ref AnalyticsWorkgroup
+      QueryString: |
+        SELECT
+          year,
+          month,
+          state,
+          SUM(accident_count) as monthly_accidents,
+          MAX(confirmed_cases) as total_covid_cases,
+          MAX(deaths) as total_covid_deaths,
+          AVG(new_cases_7day_avg) as avg_daily_cases
+        FROM joined_data
+        GROUP BY year, month, state
+        ORDER BY year, month, state
+
+Outputs:
+  WorkgroupName:
+    Description: Athena workgroup name
+    Value: !Ref AnalyticsWorkgroup
